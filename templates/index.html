@@ -570,6 +570,44 @@ function soDetailsHtml(so){
     return `${m?escapeHtml(m.name):'?'} — Qty ${it.qty}, Rate ${fmtMoney(it.rate)}`;
   }).join('<br>');
 }
+/* ---------- Sales Order fulfilment (Outward vs ordered qty) ---------- */
+function soDispatchMap(){
+  const map = {};
+  DB.salesOrders.forEach(so=>{ map[so.id]={}; });
+  const sos = DB.salesOrders.slice().sort((a,b)=>(a.date||'').localeCompare(b.date||'') || a.id.localeCompare(b.id));
+  const lineQty = (so,mid)=>so.items.filter(i=>i.materialId===mid).reduce((t,i)=>t+(+i.qty||0),0);
+  (DB.outwards||[]).forEach(o=>{
+    (o.items||[]).forEach(it=>{
+      if(it.shortfall || !it.qty) return;
+      let left = +it.qty;
+      if(o.salesOrderId && map[o.salesOrderId]){
+        map[o.salesOrderId][it.materialId] = (map[o.salesOrderId][it.materialId]||0) + left;
+        return;
+      }
+      // Old/unlinked outward: credit the customer's oldest open SO lines for this material
+      sos.filter(so=>so.customerId===o.customerId && lineQty(so,it.materialId)>0).forEach(so=>{
+        if(left<=0) return;
+        const room = lineQty(so,it.materialId) - (map[so.id][it.materialId]||0);
+        if(room<=0) return;
+        const take = Math.min(room,left);
+        map[so.id][it.materialId] = (map[so.id][it.materialId]||0) + take;
+        left -= take;
+      });
+    });
+  });
+  return map;
+}
+/* Per-material lines of an SO with ordered / dispatched / remaining */
+function soFulfilment(so, map){
+  map = map || soDispatchMap();
+  const byMat = {};
+  so.items.forEach(it=>{ byMat[it.materialId] = (byMat[it.materialId]||0) + (+it.qty||0); });
+  return Object.keys(byMat).map(mid=>{
+    const ordered = byMat[mid], dispatched = (map[so.id]||{})[mid]||0;
+    return { materialId:mid, ordered, dispatched, remaining: Math.max(0, ordered-dispatched) };
+  });
+}
+function soRemainingLines(so, map){ return soFulfilment(so,map).filter(l=>l.remaining>0); }
 function computeSOTotals(items){
   let taxable = 0, gst = 0;
   items.forEach(it=>{
@@ -627,7 +665,7 @@ function applyInwardToPO(poId, materialId, qty){
 function doOutward(o){
   DB.seq.outward++;
   const dcNo = uid('DC', DB.seq.outward);
-  const record = { id:'out_'+DB.seq.outward, dcNo, customerId:o.customerId, date:o.date||todayISO(),
+  const record = { id:'out_'+DB.seq.outward, dcNo, customerId:o.customerId, salesOrderId:o.salesOrderId||'', date:o.date||todayISO(),
     vehicle:o.vehicle||'', driver:o.driver||'', destination:o.destination||'', remarks:o.remarks||'', items:[] };
   o.items.forEach(it=>{
     const { plan, shortfall } = fifoAllocate(it.materialId, it.qty);
@@ -1891,9 +1929,10 @@ function renderOutwardNew(main){
   main.innerHTML = pageHead('New Outward / Dispatch', 'Format No. KKI/STR/REC/05 — creates Delivery Challan automatically.') + `
     <div class="panel"><div class="panel-body">
       <div class="field-row">
-        <div class="field"><label>Customer *</label><select id="ow_customer">${optionsFor(DB.customers,'id',c=>c.name)}</select></div>
+        <div class="field"><label>Customer *</label><select id="ow_customer" onchange="refreshOwSOList()">${optionsFor(DB.customers,'id',c=>c.name)}</select></div>
         <div class="field"><label>Date</label><input id="ow_date" type="date" value="${todayISO()}"></div>
       </div>
+      <div class="field"><label>Against Sales Order (optional)</label><select id="ow_so" onchange="onOwSOChange()"></select></div>
       <div class="field-row3">
         <div class="field"><label>Vehicle No.</label><input id="ow_vehicle"></div>
         <div class="field"><label>Driver</label><input id="ow_driver"></div>
@@ -1905,7 +1944,25 @@ function renderOutwardNew(main){
       <div class="field" style="margin-top:12px;"><label>Remarks</label><textarea id="ow_remarks" rows="2"></textarea></div>
       <button class="btn primary" onclick="submitOutward()">Create Outward &amp; Delivery Challan</button>
     </div></div>`;
-  document.getElementById('owItems').innerHTML=''; addOwRow();
+  document.getElementById('owItems').innerHTML=''; addOwRow(); refreshOwSOList();
+}
+function refreshOwSOList(){
+  const sel = document.getElementById('ow_so'); if(!sel) return;
+  const cust = val('ow_customer'), dmap = soDispatchMap();
+  const list = DB.salesOrders.filter(so=>so.customerId===cust && so.status!=='Closed' && soRemainingLines(so,dmap).length>0);
+  sel.innerHTML = `<option value="">— None —</option>` + list.map(so=>`<option value="${so.id}">${so.soNo} — ${escapeHtml(soRemainingLines(so,dmap).map(l=>(materialById(l.materialId)?.name||'?')+' ('+l.remaining+' pending)').join(', '))}</option>`).join('');
+}
+function onOwSOChange(){
+  const so = DB.salesOrders.find(s=>s.id===val('ow_so')); if(!so) return;
+  const lines = soRemainingLines(so);
+  const wrap = document.getElementById('owItems'); wrap.innerHTML='';
+  lines.forEach(l=>{
+    addOwRow();
+    const row = wrap.lastElementChild;
+    row.querySelector('.ow-mat').value = l.materialId;
+    row.querySelector('.ow-mat').dispatchEvent(new Event('change'));
+    row.querySelector('.ow-qty').value = Math.min(l.remaining, currentStock(l.materialId)) || l.remaining;
+  });
 }
 function addOwRow(){
   const wrap = document.getElementById('owItems');
@@ -1945,7 +2002,7 @@ function submitOutward(){
     return;
   }
 
-  const rec = doOutward({ customerId: val('ow_customer'), date: val('ow_date'), vehicle: val('ow_vehicle'), driver: val('ow_driver'),
+  const rec = doOutward({ customerId: val('ow_customer'), salesOrderId: val('ow_so'), date: val('ow_date'), vehicle: val('ow_vehicle'), driver: val('ow_driver'),
     destination: val('ow_dest'), remarks: val('ow_remarks'), items });
   saveDB();
   openDeliveryChallan(rec.id);
@@ -3292,14 +3349,16 @@ function doCreateProductionPlan(o){
   return rec;
 }
 function renderProductionNew(main){
-  const openSOs = DB.salesOrders.filter(so=>so.status!=='Closed');
+  const dmap = soDispatchMap();
+  // Only SOs that still have something left to dispatch
+  const openSOs = DB.salesOrders.filter(so=>so.status!=='Closed' && soRemainingLines(so,dmap).length>0);
   main.innerHTML = pageHead('New Production Plan', 'Schedule production for a material — quantity, dates, machine/line.') + `
     <div class="panel"><div class="panel-body">
       <div class="field-row">
         <div class="field"><label>Material *</label><select id="pp_mat" onchange="updateProductionBomPreview()">${optionsFor(DB.materials,'id',m=>materialLabel(m))}</select></div>
         <div class="field"><label>Linked Sales Order (optional)</label><select id="pp_so" onchange="onProductionSOLinkChange()">
           <option value="">— None —</option>
-          ${openSOs.map(so=>`<option value="${so.id}">${so.soNo} — ${escapeHtml(customerById(so.customerId)?.name||'')} — ${escapeHtml(soItemSummary(so))}</option>`).join('')}
+          ${openSOs.map(so=>`<option value="${so.id}">${so.soNo} — ${escapeHtml(customerById(so.customerId)?.name||'')} — ${escapeHtml(soRemainingLines(so,dmap).map(l=>(materialById(l.materialId)?.name||'?')+' ('+l.remaining+' left)').join(', '))}</option>`).join('')}
         </select></div>
       </div>
       <div id="pp_so_details" class="section-note" style="display:none;margin:-8px 0 12px;"></div>
@@ -3333,15 +3392,40 @@ function updateProductionBomPreview(){
 function onProductionSOLinkChange(){
   const so = DB.salesOrders.find(s=>s.id===val('pp_so'));
   const box = document.getElementById('pp_so_details');
+  const matSel = document.getElementById('pp_mat');
   if(!box) return;
-  if(so){ box.style.display=''; box.innerHTML = soDetailsHtml(so); }
-  else { box.style.display='none'; box.innerHTML=''; }
+  if(so){
+    const lines = soFulfilment(so);
+    const pending = lines.filter(l=>l.remaining>0);
+    box.style.display='';
+    box.innerHTML = `<b>Items on ${so.soNo}</b> (ordered / dispatched / remaining):<br>` + lines.map(l=>{
+      const nm = escapeHtml(materialById(l.materialId)?.name||'?');
+      return l.remaining>0
+        ? `${nm} — ${l.ordered} / ${l.dispatched} / <b>${l.remaining}</b>`
+        : `<span style="color:var(--ink-faint);text-decoration:line-through;">${nm} — ${l.ordered} dispatched</span> ✓ done`;
+    }).join('<br>');
+    // Material list: only items still pending dispatch
+    matSel.innerHTML = pending.map(l=>`<option value="${l.materialId}">${escapeHtml(materialLabel(materialById(l.materialId))||'')} — ${l.remaining} to make</option>`).join('');
+    const fill = ()=>{ const l = pending.find(x=>x.materialId===matSel.value); if(l){ document.getElementById('pp_qty').value = l.remaining; } updateProductionBomPreview(); };
+    matSel.onchange = fill; fill();
+  } else {
+    box.style.display='none'; box.innerHTML='';
+    matSel.innerHTML = optionsFor(DB.materials,'id',m=>materialLabel(m));
+    matSel.onchange = updateProductionBomPreview;
+    updateProductionBomPreview();
+  }
 }
 function submitProductionPlan(){
   const materialId = val('pp_mat');
   const qty = +val('pp_qty');
   if(!materialId){ showToast('Select a material'); return; }
   if(!qty || qty<=0){ showToast('Enter a valid planned quantity'); return; }
+  const soSel = DB.salesOrders.find(s=>s.id===val('pp_so'));
+  if(soSel){
+    const l = soFulfilment(soSel).find(x=>x.materialId===materialId);
+    if(!l || l.remaining<=0){ showToast('This item is already fully dispatched on '+soSel.soNo); return; }
+    if(qty > l.remaining){ showToast(`Only ${l.remaining} still pending on ${soSel.soNo} for this item`); return; }
+  }
   const rec = doCreateProductionPlan({
     materialId, linkedSalesOrderId: val('pp_so'), plannedQty: qty, machineLine: val('pp_machine'),
     startDate: val('pp_start'), endDate: val('pp_end'), remarks: val('pp_remarks')
