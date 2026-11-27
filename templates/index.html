@@ -464,7 +464,7 @@ function usableBatchesFIFO(materialId){
 }
 function logTxn({date, materialId, batchId, type, ref, qtyIn=0, qtyOut=0, remarks=''}){
   DB.transactions.push({
-    id: DB.transactions.length+1, date, materialId, batchId, type, ref,
+    id: DB.transactions.reduce((m,t)=>Math.max(m,t.id||0),0)+1, date, materialId, batchId, type, ref,
     qtyIn, qtyOut, balanceAfter: currentStock(materialId), remarks
   });
 }
@@ -1686,15 +1686,32 @@ function renderInwardRegister(main){
     `<button class="btn ghost" onclick="exportCSV(inwardCSVRows(),'Inward_Register.csv')">⬇ Export CSV</button>`) +
     `<div class="panel"><div class="panel-body scroll-table" style="padding:0;"><table><thead><tr>
       <th>Date</th><th>Inward No.</th><th>Ident. No.</th><th>Party</th><th>Challan No.</th><th>Material</th>
-      <th class="num">Qty</th><th>Status</th></tr></thead><tbody>
+      <th class="num">Qty</th><th>Status</th><th></th></tr></thead><tbody>
       ${DB.batches.length? DB.batches.slice().reverse().map(b=>{
         const party = b.sourceType==='S' ? supplierById(b.supplierId)?.name : (b.sourceType==='P' ? 'Own Production' : customerById(b.customerId)?.name);
         return `<tr><td>${fmtDate(b.receivedDate)}</td><td class="mono">${b.inwardNo}</td>
           <td><span class="ident-badge">${b.identNo}</span></td><td>${escapeHtml(party||'—')}</td>
           <td>${escapeHtml(b.challanNo)}</td><td>${escapeHtml(materialById(b.materialId)?.name||'')}</td>
-          <td class="num">${b.qtyReceived}</td><td>${tagPill(b.tag)}</td></tr>`;
-      }).join('') : `<tr class="empty-row"><td colspan="8">No inward records yet.</td></tr>`}
+          <td class="num">${b.qtyReceived}</td><td>${tagPill(b.tag)}</td>
+          <td>${b.sourceType==='P'?'':`<button class="link-btn" style="color:var(--danger);" onclick="deleteInward('${b.id}')">🗑 Delete</button>`}</td></tr>`;
+      }).join('') : `<tr class="empty-row"><td colspan="9">No inward records yet.</td></tr>`}
       </tbody></table></div></div>`;
+}
+function deleteInward(id){
+  const b = batchById(id); if(!b) return;
+  if(b.qtyRemaining !== b.qtyReceived){ showToast(`Cannot delete ${b.inwardNo} — some of this material has already been issued/dispatched/scrapped.`); return; }
+  const reps = (DB.inspectionReports||[]).filter(r=>r.linkedBatchId===id).length + (DB.layoutReports||[]).filter(r=>r.linkedBatchId===id).length;
+  if(!confirm(`Delete ${b.inwardNo} (${b.identNo}) — ${b.qtyReceived} of ${materialById(b.materialId)?.name||'material'}? Stock is reduced accordingly${b.poNo?` and PO ${b.poNo} shows it as pending again`:''}${reps?`. ${reps} inspection report(s) for this batch will also be removed`:''}.`)) return;
+  if(b.poNo){
+    const po = DB.purchaseOrders.find(p=>p.poNo===b.poNo);
+    const line = po && po.items.find(it=>it.materialId===b.materialId && it.receivedQty>0);
+    if(line){ line.receivedQty = Math.max(0, line.receivedQty - b.qtyReceived); recomputePOStatus(po); }
+  }
+  DB.inspectionReports = (DB.inspectionReports||[]).filter(r=>r.linkedBatchId!==id);
+  DB.layoutReports = (DB.layoutReports||[]).filter(r=>r.linkedBatchId!==id);
+  DB.transactions = DB.transactions.filter(t=>t.batchId!==id);
+  DB.batches = DB.batches.filter(x=>x.id!==id);
+  saveDB(); showToast(b.inwardNo+' deleted'); navigate('inward-register');
 }
 function inwardCSVRows(){
   return [['Date','Inward No','Identification No','Party','Challan No','Material','Qty','Status'],
@@ -2017,8 +2034,20 @@ function renderOutwardRegister(main){
       <tbody>${DB.outwards.length? DB.outwards.slice().reverse().map(o=>`<tr><td class="mono">${o.dcNo}</td><td>${fmtDate(o.date)}</td>
         <td>${escapeHtml(customerById(o.customerId)?.name||'')}</td>
         <td>${o.items.map(it=>escapeHtml(materialById(it.materialId)?.name||'')+' × '+it.qty).join(', ')}</td>
-        <td><button class="link-btn" onclick="openDeliveryChallan('${o.id}')">View DC</button></td></tr>`).join('') :
+        <td><button class="link-btn" onclick="openDeliveryChallan('${o.id}')">View DC</button>
+          · <button class="link-btn" style="color:var(--danger);" onclick="deleteOutward('${o.id}')">🗑 Delete</button></td></tr>`).join('') :
         `<tr class="empty-row"><td colspan="5">No outward records yet.</td></tr>`}</tbody></table></div></div>`;
+}
+function deleteOutward(id){
+  const o = DB.outwards.find(x=>x.id===id); if(!o) return;
+  if(!confirm(`Delete ${o.dcNo}? The dispatched quantity goes back into stock, and the Sales Order shows it as pending again.`)) return;
+  o.items.forEach(it=>{
+    if(it.shortfall || !it.batchId) return;
+    const b = batchById(it.batchId); if(b) b.qtyRemaining += it.qty;
+  });
+  DB.transactions = DB.transactions.filter(t=>!(t.type==='Outward' && t.ref===o.dcNo));
+  DB.outwards = DB.outwards.filter(x=>x.id!==id);
+  saveDB(); showToast(o.dcNo+' deleted — stock restored'); navigate('outward-register');
 }
 function outwardCSV(){
   const rows=[['DC No','Date','Customer','Material','Identification No','Qty']];
@@ -2236,7 +2265,9 @@ function confirmReceiveJobWork(rcId){
 
 /* ================= SALES ORDER ================= */
 function renderSalesOrderNew(main){
-  main.innerHTML = pageHead('New Sales Order', 'Customer order — the starting point for Store, Purchase, Quality & Production.') + `
+  const editSO = window.__editSOId ? DB.salesOrders.find(x=>x.id===window.__editSOId) : null;
+  if(!editSO) window.__editSOId = null;
+  main.innerHTML = pageHead(editSO?('Edit Sales Order — '+editSO.soNo):'New Sales Order', 'Customer order — the starting point for Store, Purchase, Quality & Production.') + `
     <div class="panel"><div class="panel-body">
       <div class="field-row">
         <div class="field"><label>Customer *</label><select id="so_cust" onchange="soUpdateCustomerInfo()">${optionsFor(DB.customers,'id',c=>c.name)}</select></div>
@@ -2258,11 +2289,43 @@ function renderSalesOrderNew(main){
       <div id="soBomBox" style="display:none;margin-bottom:14px;"></div>
 
       <div class="field"><label>Remarks</label><textarea id="so_remarks" rows="2"></textarea></div>
-      <button class="btn primary" onclick="submitSalesOrder()">Create Sales Order</button>
+      <button class="btn primary" onclick="submitSalesOrder()">${editSO?'Save Changes':'Create Sales Order'}</button>
+      ${editSO?`<button class="btn ghost" onclick="window.__editSOId=null;navigate('salesorder-register')">Cancel</button>`:''}
     </div></div>`;
-  soUpdateCustomerInfo();
   document.getElementById('soItems').innerHTML='';
-  addSoRow();
+  if(editSO){
+    document.getElementById('so_cust').value = editSO.customerId;
+    document.getElementById('so_po').value = editSO.customerPoNo||'';
+    document.getElementById('so_date').value = editSO.date||'';
+    document.getElementById('so_delivery').value = editSO.deliveryDate||'';
+    document.getElementById('so_terms').value = editSO.paymentTerms||'';
+    document.getElementById('so_remarks').value = editSO.remarks||'';
+    editSO.items.forEach(it=>{
+      addSoRow();
+      const r = document.getElementById('soItems').lastElementChild;
+      r.querySelector('.so-mat').value = it.materialId;
+      r.querySelector('.so-qty').value = it.qty;
+      r.querySelector('.so-rate').value = it.rate||'';
+      r.querySelector('.so-gst').value = it.gstPct;
+      soRowMaterialChange(r.querySelector('.so-mat'));
+    });
+    soRecalc();
+  } else { addSoRow(); }
+  soUpdateCustomerInfo();
+}
+function editSalesOrder(id){ window.__editSOId = id; navigate('salesorder-new'); }
+function deleteSalesOrder(id){
+  const so = DB.salesOrders.find(x=>x.id===id); if(!so) return;
+  const dispatched = (DB.outwards||[]).filter(o=>o.salesOrderId===id);
+  if(dispatched.length){ showToast(`Cannot delete ${so.soNo} — ${dispatched.length} outward(s) were made against it. Delete those outward(s) first.`); return; }
+  const plans = DB.productionPlans.filter(p=>p.linkedSalesOrderId===id).length;
+  const note = plans ? `\n\n${plans} production plan(s) linked to it will be kept but un-linked.` : '';
+  if(!confirm(`Delete Sales Order ${so.soNo}? This cannot be undone.${note}`)) return;
+  DB.productionPlans.forEach(p=>{ if(p.linkedSalesOrderId===id) p.linkedSalesOrderId=''; });
+  DB.purchaseRequisitions.forEach(p=>{ if(p.linkedSalesOrderId===id) p.linkedSalesOrderId=''; });
+  DB.purchaseOrders.forEach(p=>{ if(p.linkedSalesOrderId===id) p.linkedSalesOrderId=''; });
+  DB.salesOrders = DB.salesOrders.filter(x=>x.id!==id);
+  saveDB(); showToast(`${so.soNo} deleted`); navigate('salesorder-register');
 }
 function addSoRow(){
   const wrap = document.getElementById('soItems');
@@ -2342,12 +2405,22 @@ function trySaveCurrentSalesOrder(){
   if(!customerId){ showToast('Select a customer'); return null; }
   const items = soReadItems();
   if(!items.length){ showToast('Add at least one material line with quantity'); return null; }
+  window.__soWasEdit = !!window.__editSOId;
+  if(window.__editSOId){
+    const so = DB.salesOrders.find(x=>x.id===window.__editSOId);
+    if(so){
+      const t = computeSOTotals(items);
+      Object.assign(so, { customerId, customerPoNo: val('so_po'), date: val('so_date')||so.date, deliveryDate: val('so_delivery'),
+        paymentTerms: val('so_terms'), remarks: val('so_remarks'), items, taxable:t.taxable, gst:t.gst, grandTotal:t.grandTotal });
+      window.__editSOId = null; saveDB(); return so;
+    }
+  }
   const rec = doCreateSalesOrder({
     customerId, customerPoNo: val('so_po'), date: val('so_date'), deliveryDate: val('so_delivery'),
     paymentTerms: val('so_terms'), remarks: val('so_remarks'), items
   });
   saveDB();
-  notifyPush('New Sales Order', `${rec.soNo} — ${customerById(customerId)?.name||'customer'} — ${fmtMoney(rec.grandTotal)}`);
+  notifyPush(window.__soWasEdit?'Sales Order Updated':'New Sales Order', `${rec.soNo} — ${customerById(customerId)?.name||'customer'} — ${fmtMoney(rec.grandTotal)}`);
   return rec;
 }
 function createPOFromShortfall(idx){
@@ -2369,7 +2442,7 @@ function createPOFromShortfall(idx){
 function submitSalesOrder(){
   const rec = trySaveCurrentSalesOrder();
   if(!rec) return;
-  showToast(`Sales Order created — ${rec.soNo}`);
+  showToast(`Sales Order saved — ${rec.soNo}`);
   openSalesOrderView(rec.id);
   navigate('salesorder-register');
 }
@@ -2385,7 +2458,9 @@ function renderSalesOrderRegister(main){
           <td>${escapeHtml(so.customerPoNo||'—')}</td><td>${so.deliveryDate?fmtDate(so.deliveryDate):'—'}</td>
           <td class="num">${fmtMoney(so.grandTotal)}</td>
           <td><span class="pill issued">${so.status}</span></td>
-          <td><button class="link-btn" onclick="openSalesOrderView('${so.id}')">View / Print →</button></td>
+          <td><button class="link-btn" onclick="openSalesOrderView('${so.id}')">View / Print →</button>
+            · <button class="link-btn" onclick="editSalesOrder('${so.id}')">✎ Edit</button>
+            · <button class="link-btn" style="color:var(--danger);" onclick="deleteSalesOrder('${so.id}')">🗑 Delete</button></td>
         </tr>`;
       }).join('') : `<tr class="empty-row"><td colspan="8">No sales orders yet. <span class="link-btn" onclick="navigate('salesorder-new')">Create one</span></td></tr>`}</tbody></table>
     </div></div>`;
@@ -2547,12 +2622,44 @@ function renderPurchaseReqRegister(main){
         } else if(pr.status==='Rejected'){
           actionCell = `<span class="muted" title="${escapeHtml(pr.rejectReason||'')}">Rejected</span>`;
         }
+        const editBtns = (pr.status==='Pending' ? `<button class="link-btn" onclick="openEditPRModal('${pr.id}')">✎ Edit</button> · ` : '') +
+          `<button class="link-btn" style="color:var(--danger);" onclick="deletePurchaseReq('${pr.id}')">🗑 Delete</button>`;
         return `<tr><td class="mono">${pr.prNo}</td><td>${fmtDate(pr.date)}</td><td>${escapeHtml(pr.requestedBy)}</td>
           <td style="font-size:12px;">${escapeHtml(itemsSummary)}</td>
           <td><span class="pill ${statusClass}">${pr.status}</span></td>
-          <td>${actionCell}</td></tr>`;
+          <td>${actionCell}<div style="margin-top:4px;">${editBtns}</div></td></tr>`;
       }).join('') : `<tr class="empty-row"><td colspan="6">No requisitions yet. <span class="link-btn" onclick="navigate('purchasereq-new')">Raise one</span></td></tr>`}</tbody></table>
     </div></div>`;
+}
+function openEditPRModal(id){
+  const pr = DB.purchaseRequisitions.find(x=>x.id===id); if(!pr) return;
+  modal('Edit Requisition '+pr.prNo, `
+    <div class="field-row">
+      <div class="field"><label>Requested By</label><input id="epr_by" value="${escapeHtml(pr.requestedBy||'')}"></div>
+      <div class="field"><label>Department</label><input id="epr_dept" value="${escapeHtml(pr.department||'')}"></div>
+    </div>
+    <div class="field"><label>Urgency</label><select id="epr_urg">${['Normal','Urgent'].map(u=>`<option ${pr.urgency===u?'selected':''}>${u}</option>`).join('')}</select></div>
+    <label style="font-size:12px;font-weight:600;">Quantities (set 0 to remove a line)</label>
+    ${pr.items.map((it,i)=>`<div class="field-row"><div class="field"><span>${escapeHtml(materialById(it.materialId)?.name||'?')}</span></div>
+      <div class="field"><input class="epr-qty" data-i="${i}" type="number" min="0" step="any" value="${it.qty}"></div></div>`).join('')}
+    <div class="field"><label>Remarks</label><textarea id="epr_rem" rows="2">${escapeHtml(pr.remarks||'')}</textarea></div>
+  `, `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirmEditPR('${id}')">Save</button>`);
+}
+function confirmEditPR(id){
+  const pr = DB.purchaseRequisitions.find(x=>x.id===id); if(!pr) return;
+  const qtys = [...document.querySelectorAll('.epr-qty')].map(e=>+e.value||0);
+  const items = pr.items.map((it,i)=>({...it, qty:qtys[i]})).filter(it=>it.qty>0);
+  if(!items.length){ showToast('At least one line must have a quantity — or delete the requisition'); return; }
+  pr.items = items; pr.requestedBy = val('epr_by'); pr.department = val('epr_dept'); pr.urgency = val('epr_urg'); pr.remarks = val('epr_rem');
+  saveDB(); closeModal(); showToast(pr.prNo+' updated'); navigate('purchasereq-register');
+}
+function deletePurchaseReq(id){
+  const pr = DB.purchaseRequisitions.find(x=>x.id===id); if(!pr) return;
+  const po = pr.purchaseOrderId ? DB.purchaseOrders.find(p=>p.id===pr.purchaseOrderId) : null;
+  if(po){ showToast(`Cannot delete ${pr.prNo} — it already has ${po.poNo}. Delete that Purchase Order first.`); return; }
+  if(!confirm(`Delete requisition ${pr.prNo}? This cannot be undone.`)) return;
+  DB.purchaseRequisitions = DB.purchaseRequisitions.filter(x=>x.id!==id);
+  saveDB(); showToast(pr.prNo+' deleted'); navigate('purchasereq-register');
 }
 function openApprovePRModal(id){
   modal('Approve Purchase Requisition', `
@@ -2707,10 +2814,46 @@ function renderPurchaseOrderRegister(main){
           <td>${linkedSO?linkedSO.soNo:'—'}</td>
           <td>${po.expectedDeliveryDate?fmtDate(po.expectedDeliveryDate):'—'}${overdue?` <span class="pill rejected">Overdue</span>`:''}</td>
           <td><span class="pill ${statusClass}">${po.status}</span></td>
-          <td><button class="link-btn" onclick="openPurchaseOrderView('${po.id}')">View / Print →</button></td>
+          <td><button class="link-btn" onclick="openPurchaseOrderView('${po.id}')">View / Print →</button>
+            · <button class="link-btn" onclick="openEditPOModal('${po.id}')">✎ Edit</button>
+            · <button class="link-btn" style="color:var(--danger);" onclick="deletePurchaseOrder('${po.id}')">🗑 Delete</button></td>
         </tr>`;
       }).join('') : `<tr class="empty-row"><td colspan="7">No purchase orders yet. <span class="link-btn" onclick="navigate('purchasereq-new')">Raise a Purchase Requisition</span> to start one.</td></tr>`}</tbody></table>
     </div></div>`;
+}
+function openEditPOModal(id){
+  const po = DB.purchaseOrders.find(x=>x.id===id); if(!po) return;
+  modal('Edit Purchase Order '+po.poNo, `
+    <div class="field-row">
+      <div class="field"><label>Expected Delivery</label><input id="epo_exp" type="date" value="${po.expectedDeliveryDate||''}"></div>
+      <div class="field"><label>Supplier</label><select id="epo_sup">${optionsFor(DB.suppliers,'id',x=>x.name,po.supplierId)}</select></div>
+    </div>
+    <label style="font-size:12px;font-weight:600;">Lines — qty cannot go below what is already received</label>
+    ${po.items.map((it,i)=>`<div class="field-row3"><div class="field"><span>${escapeHtml(materialById(it.materialId)?.name||'?')}<br><span class="muted" style="font-size:11px;">received ${it.receivedQty}</span></span></div>
+      <div class="field"><label>Qty</label><input class="epo-qty" data-i="${i}" type="number" min="${it.receivedQty}" step="any" value="${it.qty}"></div>
+      <div class="field"><label>Rate</label><input class="epo-rate" data-i="${i}" type="number" min="0" step="any" value="${it.rate||''}"></div></div>`).join('')}
+    <div class="field"><label>Remarks</label><textarea id="epo_rem" rows="2">${escapeHtml(po.remarks||'')}</textarea></div>
+  `, `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirmEditPO('${id}')">Save</button>`);
+}
+function confirmEditPO(id){
+  const po = DB.purchaseOrders.find(x=>x.id===id); if(!po) return;
+  const qtys = [...document.querySelectorAll('.epo-qty')].map(e=>+e.value||0);
+  const rates = [...document.querySelectorAll('.epo-rate')].map(e=>+e.value||0);
+  for(let i=0;i<po.items.length;i++){
+    if(qtys[i] < po.items[i].receivedQty || qtys[i]<=0){ showToast(`Qty for ${materialById(po.items[i].materialId)?.name||'line'} must be at least ${Math.max(1,po.items[i].receivedQty)}`); return; }
+  }
+  po.items.forEach((it,i)=>{ it.qty = qtys[i]; it.rate = rates[i]; });
+  po.expectedDeliveryDate = val('epo_exp'); po.supplierId = val('epo_sup'); po.remarks = val('epo_rem');
+  recomputePOStatus(po);
+  saveDB(); closeModal(); showToast(po.poNo+' updated'); navigate('purchaseorder-register');
+}
+function deletePurchaseOrder(id){
+  const po = DB.purchaseOrders.find(x=>x.id===id); if(!po) return;
+  if(po.items.some(it=>it.receivedQty>0)){ showToast(`Cannot delete ${po.poNo} — material has already been received against it.`); return; }
+  if(!confirm(`Delete Purchase Order ${po.poNo}? Its requisition (if any) goes back to "Approved" so you can raise a new PO.`)) return;
+  DB.purchaseRequisitions.forEach(pr=>{ if(pr.purchaseOrderId===id){ pr.purchaseOrderId=''; pr.status='Approved'; } });
+  DB.purchaseOrders = DB.purchaseOrders.filter(x=>x.id!==id);
+  saveDB(); showToast(po.poNo+' deleted'); navigate('purchaseorder-register');
 }
 function openPurchaseOrderView(id){
   const po = DB.purchaseOrders.find(x=>x.id===id);
@@ -3459,11 +3602,47 @@ function renderProductionRegister(main){
 function productionActionsHtml(p){
   if(p.status==='Completed') return '—';
   const opts = [];
+  if(p.status==='Not Started' || p.status==='On Hold') opts.push(`<button class="link-btn" onclick="openEditProductionModal('${p.id}')">✎ Edit</button>`);
+  if(p.status==='Not Started' || p.status==='On Hold') opts.push(`<button class="link-btn" style="color:var(--danger);" onclick="deleteProductionPlan('${p.id}')">🗑 Delete</button>`);
   if(p.status==='Not Started') opts.push(`<button class="link-btn" onclick="doStartProductionPlan('${p.id}')">Start →</button>`);
   if(p.status==='In Progress') opts.push(`<button class="link-btn" onclick="openCompleteProduction('${p.id}')">Complete →</button>`);
   if(p.status!=='On Hold') opts.push(`<button class="link-btn" style="color:var(--danger);" onclick="updateProductionStatus('${p.id}','On Hold')">Hold</button>`);
   else opts.push(`<button class="link-btn" onclick="updateProductionStatus('${p.id}','In Progress')">Resume</button>`);
   return opts.join(' · ');
+}
+function openEditProductionModal(id){
+  const p = DB.productionPlans.find(x=>x.id===id); if(!p) return;
+  modal('Edit Production Plan '+p.planNo, `
+    <div class="muted" style="margin-bottom:10px;">${escapeHtml(materialById(p.materialId)?.name||'')}</div>
+    <div class="field-row">
+      <div class="field"><label>Planned Quantity *</label><input id="epp_qty" type="number" min="1" value="${p.plannedQty}"></div>
+      <div class="field"><label>Machine / Line</label><input id="epp_machine" value="${escapeHtml(p.machineLine||'')}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>Start Date</label><input id="epp_start" type="date" value="${p.startDate||''}"></div>
+      <div class="field"><label>Target End Date</label><input id="epp_end" type="date" value="${p.endDate||''}"></div>
+    </div>
+    <div class="field"><label>Remarks</label><textarea id="epp_rem" rows="2">${escapeHtml(p.remarks||'')}</textarea></div>
+  `, `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirmEditProduction('${id}')">Save</button>`);
+}
+function confirmEditProduction(id){
+  const p = DB.productionPlans.find(x=>x.id===id); if(!p) return;
+  const qty = +val('epp_qty');
+  if(!qty || qty<=0){ showToast('Enter a valid quantity'); return; }
+  if(p.linkedSalesOrderId){
+    const so = DB.salesOrders.find(s=>s.id===p.linkedSalesOrderId);
+    const l = so ? soFulfilment(so).find(x=>x.materialId===p.materialId) : null;
+    if(l && qty > l.remaining){ showToast(`Only ${l.remaining} still pending on ${so.soNo} for this item`); return; }
+  }
+  p.plannedQty = qty; p.machineLine = val('epp_machine'); p.startDate = val('epp_start'); p.endDate = val('epp_end'); p.remarks = val('epp_rem');
+  saveDB(); closeModal(); showToast(p.planNo+' updated'); navigate('production-register');
+}
+function deleteProductionPlan(id){
+  const p = DB.productionPlans.find(x=>x.id===id); if(!p) return;
+  if(p.status==='In Progress' || p.status==='Completed'){ showToast('Cannot delete — production already started (components were issued).'); return; }
+  if(!confirm(`Delete production plan ${p.planNo}? This cannot be undone.`)) return;
+  DB.productionPlans = DB.productionPlans.filter(x=>x.id!==id);
+  saveDB(); showToast(p.planNo+' deleted'); navigate('production-register');
 }
 function doStartProductionPlan(id){
   const p = DB.productionPlans.find(x=>x.id===id);
