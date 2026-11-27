@@ -1291,7 +1291,7 @@ function renderSuppliers(main){
       <th>Code</th><th>Name</th><th>Address</th><th>GST No.</th><th>Contact</th><th>Mobile</th><th></th></tr></thead>
       <tbody>${DB.suppliers.length? DB.suppliers.map(s=>`<tr><td class="mono">${s.code}</td><td><b>${escapeHtml(s.name)}</b></td>
         <td>${escapeHtml(s.address)}</td><td>${escapeHtml(s.gst)}</td><td>${escapeHtml(s.contact)}</td><td>${escapeHtml(s.mobile)}</td>
-        <td><button class="icon-btn" onclick="openSupplierForm('${s.id}')">✎ Edit</button></td></tr>`).join('') :
+        <td><button class="icon-btn" onclick="openSupplierForm('${s.id}')">✎ Edit</button> <button class="icon-btn" style="color:var(--danger);" onclick="deleteSupplier('${s.id}')">🗑 Delete</button></td></tr>`).join('') :
         `<tr class="empty-row"><td colspan="7">No suppliers yet.</td></tr>`}</tbody></table></div></div>`;
 }
 function openSupplierForm(id){
@@ -1316,6 +1316,27 @@ function saveSupplier(id){
   closeModal(); saveDB(); showToast('Supplier saved'); renderSuppliers(document.getElementById('main'));
 }
 
+function deleteSupplier(id){
+  const sp = supplierById(id); if(!sp) return;
+  const uses = [];
+  const n1 = DB.materials.filter(m=>m.supplierId===id).length; if(n1) uses.push(n1+' material(s)');
+  const n2 = DB.purchaseOrders.filter(x=>x.supplierId===id).length; if(n2) uses.push(n2+' purchase order(s)');
+  const n3 = DB.batches.filter(b=>b.supplierId===id).length; if(n3) uses.push(n3+' inward batch(es)');
+  const n4 = DB.returnables.filter(r=>r.supplierId===id).length; if(n4) uses.push(n4+' returnable challan(s)');
+  if(uses.length){ showToast(`Cannot delete ${sp.name} — used in ${uses.join(', ')}. Edit it instead, or remove those first.`); return; }
+  if(!confirm(`Delete supplier "${sp.name}"? This cannot be undone.`)) return;
+  DB.suppliers = DB.suppliers.filter(x=>x.id!==id); saveDB(); showToast('Supplier deleted'); renderSuppliers(document.getElementById('main'));
+}
+function deleteCustomer(id){
+  const c = customerById(id); if(!c) return;
+  const uses = [];
+  const n1 = DB.salesOrders.filter(x=>x.customerId===id).length; if(n1) uses.push(n1+' sales order(s)');
+  const n2 = DB.outwards.filter(x=>x.customerId===id).length; if(n2) uses.push(n2+' outward(s)');
+  const n3 = DB.batches.filter(b=>b.customerId===id).length; if(n3) uses.push(n3+' inward batch(es)');
+  if(uses.length){ showToast(`Cannot delete ${c.name} — used in ${uses.join(', ')}. Edit it instead, or remove those first.`); return; }
+  if(!confirm(`Delete customer "${c.name}"? This cannot be undone.`)) return;
+  DB.customers = DB.customers.filter(x=>x.id!==id); saveDB(); showToast('Customer deleted'); renderCustomers(document.getElementById('main'));
+}
 /* ================= CUSTOMERS ================= */
 function renderCustomers(main){
   main.innerHTML = pageHead('Customers', 'Customer master for outward dispatch & delivery challans.',
@@ -1324,7 +1345,7 @@ function renderCustomers(main){
       <th>Code</th><th>Name</th><th>GSTIN</th><th>Address</th><th>Contact</th><th>Mobile</th><th></th></tr></thead>
       <tbody>${DB.customers.length? DB.customers.map(c=>`<tr><td class="mono">${c.code}</td><td><b>${escapeHtml(c.name)}</b></td>
         <td class="mono">${escapeHtml(c.gstin||'—')}</td><td>${escapeHtml(c.address)}</td><td>${escapeHtml(c.contact)}</td><td>${escapeHtml(c.mobile)}</td>
-        <td><button class="icon-btn" onclick="openCustomerForm('${c.id}')">✎ Edit</button></td></tr>`).join('') :
+        <td><button class="icon-btn" onclick="openCustomerForm('${c.id}')">✎ Edit</button> <button class="icon-btn" style="color:var(--danger);" onclick="deleteCustomer('${c.id}')">🗑 Delete</button></td></tr>`).join('') :
         `<tr class="empty-row"><td colspan="7">No customers yet.</td></tr>`}</tbody></table></div></div>`;
 }
 function openCustomerForm(id){
@@ -1357,7 +1378,8 @@ function renderLocations(main){
         <div style="display:flex;flex-wrap:wrap;gap:6px;">
           ${bins.map(b=>{
             const count = DB.materials.filter(m=>m.locationId===b.id).length;
-            return `<span class="pill" title="${count} material(s)">${escapeHtml(b.bin)} ${count?`(${count})`:''}</span>`;
+            return `<span class="pill" title="${count} material(s)">${escapeHtml(b.bin)} ${count?`(${count})`:''}
+              <button class="link-btn" style="padding:0 3px;" title="Edit" onclick="openLocationForm('${b.id}')">✎</button><button class="link-btn" style="padding:0 3px;color:var(--danger);" title="Delete" onclick="deleteLocation('${b.id}')">🗑</button></span>`;
           }).join('')}
         </div>
       </div>`).join('') +
@@ -1365,18 +1387,28 @@ function renderLocations(main){
     (DB.locations.length? '' : emptyState('No storage locations defined yet.'));
 }
 function groupBy(arr,key){ const o={}; arr.forEach(x=>{ (o[x[key]]=o[x[key]]||[]).push(x); }); return o; }
-function openLocationForm(){
-  modal('Add Storage Location', `
+function openLocationForm(id){
+  const l = id ? DB.locations.find(x=>x.id===id) : null;
+  modal(l?'Edit Storage Location':'Add Storage Location', `
     <div class="field-row">
-      <div class="field"><label>Rack *</label><input id="f_rack" placeholder="e.g. Rack A"></div>
-      <div class="field"><label>Bin / Shelf *</label><input id="f_bin" placeholder="e.g. A-04"></div>
+      <div class="field"><label>Rack *</label><input id="f_rack" placeholder="e.g. Rack A" value="${l?escapeHtml(l.rack):''}"></div>
+      <div class="field"><label>Bin / Shelf *</label><input id="f_bin" placeholder="e.g. A-04" value="${l?escapeHtml(l.bin):''}"></div>
     </div>`,
-    `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="saveLocation()">Save</button>`);
+    `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="saveLocation('${id||''}')">Save</button>`);
 }
-function saveLocation(){
+function saveLocation(id){
   const rack=val('f_rack').trim(), bin=val('f_bin').trim();
   if(!rack||!bin){ showToast('Both fields are required'); return; }
-  addLocationRaw(rack,bin); closeModal(); saveDB(); showToast('Location added'); renderLocations(document.getElementById('main'));
+  if(id){ const l = DB.locations.find(x=>x.id===id); if(l){ l.rack=rack; l.bin=bin; l.code=`${rack.split(' ').pop()}-${bin}`; } }
+  else addLocationRaw(rack,bin);
+  closeModal(); saveDB(); showToast(id?'Location updated':'Location added'); renderLocations(document.getElementById('main'));
+}
+function deleteLocation(id){
+  const l = DB.locations.find(x=>x.id===id); if(!l) return;
+  const nm = DB.materials.filter(m=>m.locationId===id).length, nb = DB.batches.filter(b=>b.locationId===id && b.qtyRemaining>0).length;
+  if(nm||nb){ showToast(`Cannot delete ${l.rack} / ${l.bin} — ${nm} material(s) and ${nb} batch(es) use it. Move them first.`); return; }
+  if(!confirm(`Delete location ${l.rack} / ${l.bin}?`)) return;
+  DB.locations = DB.locations.filter(x=>x.id!==id); saveDB(); showToast('Location deleted'); renderLocations(document.getElementById('main'));
 }
 
 /* ================= TAGS ================= */
@@ -1693,11 +1725,51 @@ function renderInwardRegister(main){
           <td><span class="ident-badge">${b.identNo}</span></td><td>${escapeHtml(party||'—')}</td>
           <td>${escapeHtml(b.challanNo)}</td><td>${escapeHtml(materialById(b.materialId)?.name||'')}</td>
           <td class="num">${b.qtyReceived}</td><td>${tagPill(b.tag)}</td>
-          <td>${b.sourceType==='P'?'':`<button class="link-btn" style="color:var(--danger);" onclick="deleteInward('${b.id}')">🗑 Delete</button>`}</td></tr>`;
+          <td><button class="link-btn" onclick="openEditBatchModal('${b.id}')">✎ Edit</button>${b.sourceType==='P'?'':` · <button class="link-btn" style="color:var(--danger);" onclick="deleteInward('${b.id}')">🗑 Delete</button>`}</td></tr>`;
       }).join('') : `<tr class="empty-row"><td colspan="9">No inward records yet.</td></tr>`}
       </tbody></table></div></div>`;
 }
-function deleteInward(id){
+function openEditBatchModal(id, from){
+  const b = batchById(id); if(!b) return;
+  const untouched = b.qtyRemaining === b.qtyReceived && b.sourceType!=='P';
+  modal('Edit Batch '+(b.inwardNo||b.identNo), `
+    <div class="muted" style="margin-bottom:10px;">${escapeHtml(materialById(b.materialId)?.name||'')} · <span class="ident-badge">${b.identNo}</span></div>
+    <div class="field-row">
+      <div class="field"><label>Challan No.</label><input id="eb_challan" value="${escapeHtml(b.challanNo||'')}" ${b.sourceType==='P'?'disabled':''}></div>
+      <div class="field"><label>Received Date</label><input id="eb_date" type="date" value="${b.receivedDate||''}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>Quantity ${untouched?'':'(locked — material already used)'}</label><input id="eb_qty" type="number" min="0" step="any" value="${b.qtyReceived}" ${untouched?'':'disabled'}></div>
+      <div class="field"><label>Expiry Date</label><input id="eb_exp" type="date" value="${b.expiryDate||''}"></div>
+    </div>
+    <div class="field"><label>Storage Location</label><select id="eb_loc"><option value="">—</option>${DB.locations.map(l=>`<option value="${l.id}" ${l.id===b.locationId?'selected':''}>${escapeHtml(l.rack)} / ${escapeHtml(l.bin)}</option>`).join('')}</select></div>
+    <div class="field"><label>Remarks</label><textarea id="eb_rem" rows="2">${escapeHtml(b.remarks||'')}</textarea></div>
+  `, `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirmEditBatch('${id}','${from||''}')">Save</button>`);
+}
+function confirmEditBatch(id, from){
+  const b = batchById(id); if(!b) return;
+  const untouched = b.qtyRemaining === b.qtyReceived && b.sourceType!=='P';
+  if(untouched){
+    const nq = +val('eb_qty');
+    if(!nq || nq<=0){ showToast('Enter a valid quantity — or delete the entry'); return; }
+    if(nq !== b.qtyReceived){
+      const diff = nq - b.qtyReceived;
+      if(b.poNo){
+        const po = DB.purchaseOrders.find(pp=>pp.poNo===b.poNo);
+        const line = po && po.items.find(it=>it.materialId===b.materialId);
+        if(line){ line.receivedQty = Math.max(0, line.receivedQty + diff); recomputePOStatus(po); }
+      }
+      const t = DB.transactions.find(x=>x.type==='Inward' && x.batchId===id);
+      if(t && t.qtyIn) t.qtyIn = nq;
+      b.qtyReceived = nq; b.qtyRemaining = nq;
+    }
+  }
+  if(b.sourceType!=='P') b.challanNo = val('eb_challan');
+  b.receivedDate = val('eb_date') || b.receivedDate; b.expiryDate = val('eb_exp'); b.locationId = val('eb_loc'); b.remarks = val('eb_rem');
+  saveDB(); closeModal(); showToast('Batch updated');
+  if(from==='stock') openStockCard(b.materialId); else navigate('inward-register');
+}
+function deleteInward(id, from){
   const b = batchById(id); if(!b) return;
   if(b.qtyRemaining !== b.qtyReceived){ showToast(`Cannot delete ${b.inwardNo} — some of this material has already been issued/dispatched/scrapped.`); return; }
   const reps = (DB.inspectionReports||[]).filter(r=>r.linkedBatchId===id).length + (DB.layoutReports||[]).filter(r=>r.linkedBatchId===id).length;
@@ -1711,7 +1783,8 @@ function deleteInward(id){
   DB.layoutReports = (DB.layoutReports||[]).filter(r=>r.linkedBatchId!==id);
   DB.transactions = DB.transactions.filter(t=>t.batchId!==id);
   DB.batches = DB.batches.filter(x=>x.id!==id);
-  saveDB(); showToast(b.inwardNo+' deleted'); navigate('inward-register');
+  saveDB(); showToast((b.inwardNo||b.identNo)+' deleted');
+  if(from==='stock') openStockCard(b.materialId); else navigate('inward-register');
 }
 function inwardCSVRows(){
   return [['Date','Inward No','Identification No','Party','Challan No','Material','Qty','Status'],
@@ -1752,10 +1825,11 @@ function openStockCard(materialId){
       <div class="k">Reorder Level</div><div class="v">${m.reorderLevel}</div>
       <div class="k">FIFO Order</div><div class="v">${m.fifoApplicable?'Applicable':'Not applicable'}</div>
     </div>
-    <table><thead><tr><th>Ident. No.</th><th>Received</th><th class="num">Received Qty</th><th class="num">Remaining</th><th>Tag</th><th>Expiry</th></tr></thead>
+    <table><thead><tr><th>Ident. No.</th><th>Received</th><th class="num">Received Qty</th><th class="num">Remaining</th><th>Tag</th><th>Expiry</th><th></th></tr></thead>
     <tbody>${batches.length? batches.map(b=>`<tr><td><span class="ident-badge">${b.identNo}</span></td><td>${fmtDate(b.receivedDate)}</td>
       <td class="num">${b.qtyReceived}</td><td class="num">${b.qtyRemaining}</td><td>${tagPill(b.tag)}</td>
-      <td>${b.expiryDate?fmtDate(b.expiryDate):'—'}</td></tr>`).join('') : `<tr class="empty-row"><td colspan="6">No batches.</td></tr>`}</tbody></table>
+      <td>${b.expiryDate?fmtDate(b.expiryDate):'—'}</td>
+      <td style="white-space:nowrap;"><button class="link-btn" onclick="openEditBatchModal('${b.id}','stock')">✎ Edit</button>${b.sourceType==='P'?'':` · <button class="link-btn" style="color:var(--danger);" onclick="deleteInward('${b.id}','stock')">🗑 Delete</button>`}</td></tr>`).join('') : `<tr class="empty-row"><td colspan="7">No batches.</td></tr>`}</tbody></table>
   `, `<button class="btn ghost" onclick="closeModal()">Close</button>`);
 }
 
@@ -1884,10 +1958,37 @@ function renderRequisitions(main){
         <td>${escapeHtml(r.department)}</td><td>${escapeHtml(r.jobNo||'—')}</td>
         <td>${r.items.map(i=>escapeHtml(materialById(i.materialId)?.name||'')+' ('+i.qty+')').join(', ')}</td>
         <td><span class="pill ${r.status.toLowerCase()}">${r.status}</span></td>
-        <td>${r.status==='Pending' ? `<button class="link-btn" onclick="openIssueForRequisition('${r.id}')">Issue →</button>` : '—'}</td>
+        <td style="white-space:nowrap;">${r.status==='Pending' ? `<button class="link-btn" onclick="openIssueForRequisition('${r.id}')">Issue →</button> · <button class="link-btn" onclick="openEditRequisitionModal('${r.id}')">✎ Edit</button> · ` : ''}<button class="link-btn" style="color:var(--danger);" onclick="deleteRequisition('${r.id}')">🗑 Delete</button></td>
         </tr>`;
       }).join('') : `<tr class="empty-row"><td colspan="8">No requisitions yet. <span class="link-btn" onclick="navigate('requisition-new')">Create one</span></td></tr>`}</tbody></table>
     </div></div>`;
+}
+function openEditRequisitionModal(id){
+  const r = DB.requisitions.find(x=>x.id===id); if(!r) return;
+  modal('Edit Requisition '+r.reqNo, `
+    <div class="field-row"><div class="field"><label>Department</label><input id="er_dept" value="${escapeHtml(r.department||'')}"></div>
+      <div class="field"><label>Job No.</label><input id="er_job" value="${escapeHtml(r.jobNo||'')}"></div></div>
+    <div class="field-row"><div class="field"><label>Requested By</label><input id="er_by" value="${escapeHtml(r.requestedBy||'')}"></div>
+      <div class="field"><label>Required Date</label><input id="er_date" type="date" value="${r.requiredDate||''}"></div></div>
+    <div class="field"><label>Purpose</label><input id="er_purpose" value="${escapeHtml(r.purpose||'')}"></div>
+    <label style="font-size:12px;font-weight:600;">Quantities (0 removes a line)</label>
+    ${r.items.map((it,i)=>`<div class="field-row"><div class="field"><span>${escapeHtml(materialById(it.materialId)?.name||'?')}</span></div>
+      <div class="field"><input class="er-qty" type="number" min="0" step="any" value="${it.qty}"></div></div>`).join('')}
+  `, `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirmEditRequisition('${id}')">Save</button>`);
+}
+function confirmEditRequisition(id){
+  const r = DB.requisitions.find(x=>x.id===id); if(!r) return;
+  const q = [...document.querySelectorAll('.er-qty')].map(e=>+e.value||0);
+  const items = r.items.map((it,i)=>({...it, qty:q[i]})).filter(it=>it.qty>0);
+  if(!items.length){ showToast('At least one line needs a quantity — or delete the requisition'); return; }
+  r.items = items; r.department = val('er_dept'); r.jobNo = val('er_job'); r.requestedBy = val('er_by'); r.requiredDate = val('er_date'); r.purpose = val('er_purpose');
+  saveDB(); closeModal(); showToast(r.reqNo+' updated'); navigate('requisitions');
+}
+function deleteRequisition(id){
+  const r = DB.requisitions.find(x=>x.id===id); if(!r) return;
+  if(r.status!=='Pending'){ showToast(`${r.reqNo} was already issued — delete its Issue entry first (that makes it Pending again).`); return; }
+  if(!confirm(`Delete requisition ${r.reqNo}?`)) return;
+  DB.requisitions = DB.requisitions.filter(x=>x.id!==id); saveDB(); showToast(r.reqNo+' deleted'); navigate('requisitions');
 }
 function openIssueForRequisition(reqId){
   const r = DB.requisitions.find(x=>x.id===reqId);
@@ -1930,10 +2031,33 @@ function renderIssues(main){
   main.innerHTML = pageHead('Material Issue Register', 'Format No. KKI/STR/REC/03 — auto-generated with FIFO batch trace.',
     `<button class="btn ghost" onclick="exportCSV(issuesCSV(),'Issue_Register.csv')">⬇ Export CSV</button>`) +
     `<div class="panel"><div class="panel-body scroll-table" style="padding:0;"><table><thead><tr>
-      <th>Issue No.</th><th>Date</th><th>Issued By</th><th>Items (Batch × Qty)</th></tr></thead>
+      <th>Issue No.</th><th>Date</th><th>Issued By</th><th>Items (Batch × Qty)</th><th></th></tr></thead>
       <tbody>${DB.issues.length? DB.issues.slice().reverse().map(i=>`<tr><td class="mono">${i.issueNo}</td><td>${fmtDate(i.date)}</td>
-        <td>${escapeHtml(i.issuedBy)}</td><td>${i.items.map(it=>`${escapeHtml(materialById(it.materialId)?.name||'')} — <span class="ident-badge">${it.identNo}</span> × ${it.qty}`).join('<br>')}</td></tr>`).join('') :
-        `<tr class="empty-row"><td colspan="4">No issues yet.</td></tr>`}</tbody></table></div></div>`;
+        <td>${escapeHtml(i.issuedBy)}</td><td>${i.items.map(it=>`${escapeHtml(materialById(it.materialId)?.name||'')} — <span class="ident-badge">${it.identNo}</span> × ${it.qty}`).join('<br>')}</td>
+        <td style="white-space:nowrap;"><button class="link-btn" onclick="openEditIssueModal('${i.id}')">✎ Edit</button> · <button class="link-btn" style="color:var(--danger);" onclick="deleteIssue('${i.id}')">🗑 Delete</button></td></tr>`).join('') :
+        `<tr class="empty-row"><td colspan="5">No issues yet.</td></tr>`}</tbody></table></div></div>`;
+}
+function openEditIssueModal(id){
+  const i = DB.issues.find(x=>x.id===id); if(!i) return;
+  modal('Edit '+i.issueNo, `
+    <div class="muted" style="margin-bottom:10px;">To change materials or quantities, delete this issue (stock is restored) and issue again.</div>
+    <div class="field-row"><div class="field"><label>Date</label><input id="ei_date" type="date" value="${i.date||''}"></div>
+      <div class="field"><label>Issued By</label><input id="ei_by" value="${escapeHtml(i.issuedBy||'')}"></div></div>
+  `, `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirmEditIssue('${id}')">Save</button>`);
+}
+function confirmEditIssue(id){
+  const i = DB.issues.find(x=>x.id===id); if(!i) return;
+  i.date = val('ei_date')||i.date; i.issuedBy = val('ei_by');
+  saveDB(); closeModal(); showToast(i.issueNo+' updated'); navigate('issues');
+}
+function deleteIssue(id){
+  const i = DB.issues.find(x=>x.id===id); if(!i) return;
+  if(!confirm(`Delete ${i.issueNo}? The issued material goes back into stock${i.requisitionId?' and its requisition becomes Pending again':''}.`)) return;
+  i.items.forEach(it=>{ if(it.shortfall || !it.batchId) return; const b = batchById(it.batchId); if(b) b.qtyRemaining += it.qty; });
+  DB.transactions = DB.transactions.filter(t=>!(t.type==='Issue' && t.ref===i.issueNo));
+  if(i.requisitionId){ const r = DB.requisitions.find(x=>x.id===i.requisitionId); if(r) r.status='Pending'; }
+  DB.issues = DB.issues.filter(x=>x.id!==id);
+  saveDB(); showToast(i.issueNo+' deleted — stock restored'); navigate('issues');
 }
 function issuesCSV(){
   const rows=[['Issue No','Date','Issued By','Material','Identification No','Qty']];
@@ -2035,8 +2159,25 @@ function renderOutwardRegister(main){
         <td>${escapeHtml(customerById(o.customerId)?.name||'')}</td>
         <td>${o.items.map(it=>escapeHtml(materialById(it.materialId)?.name||'')+' × '+it.qty).join(', ')}</td>
         <td><button class="link-btn" onclick="openDeliveryChallan('${o.id}')">View DC</button>
+          · <button class="link-btn" onclick="openEditOutwardModal('${o.id}')">✎ Edit</button>
           · <button class="link-btn" style="color:var(--danger);" onclick="deleteOutward('${o.id}')">🗑 Delete</button></td></tr>`).join('') :
         `<tr class="empty-row"><td colspan="5">No outward records yet.</td></tr>`}</tbody></table></div></div>`;
+}
+function openEditOutwardModal(id){
+  const o = DB.outwards.find(x=>x.id===id); if(!o) return;
+  modal('Edit '+o.dcNo, `
+    <div class="muted" style="margin-bottom:10px;">${escapeHtml(customerById(o.customerId)?.name||'')} · ${o.items.map(it=>escapeHtml(materialById(it.materialId)?.name||'')+' × '+it.qty).join(', ')}<br>To change materials or quantities, delete this outward and create it again.</div>
+    <div class="field-row"><div class="field"><label>Date</label><input id="eo_date" type="date" value="${o.date||''}"></div>
+      <div class="field"><label>Vehicle No.</label><input id="eo_veh" value="${escapeHtml(o.vehicle||'')}"></div></div>
+    <div class="field-row"><div class="field"><label>Driver</label><input id="eo_drv" value="${escapeHtml(o.driver||'')}"></div>
+      <div class="field"><label>Destination</label><input id="eo_dest" value="${escapeHtml(o.destination||'')}"></div></div>
+    <div class="field"><label>Remarks</label><textarea id="eo_rem" rows="2">${escapeHtml(o.remarks||'')}</textarea></div>
+  `, `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirmEditOutward('${id}')">Save</button>`);
+}
+function confirmEditOutward(id){
+  const o = DB.outwards.find(x=>x.id===id); if(!o) return;
+  o.date = val('eo_date')||o.date; o.vehicle = val('eo_veh'); o.driver = val('eo_drv'); o.destination = val('eo_dest'); o.remarks = val('eo_rem');
+  saveDB(); closeModal(); showToast(o.dcNo+' updated'); navigate('outward-register');
 }
 function deleteOutward(id){
   const o = DB.outwards.find(x=>x.id===id); if(!o) return;
@@ -2126,11 +2267,49 @@ function renderScrapRegister(main){
       `<div class="card stat"><div class="label">${escapeHtml(k)}</div><div class="value">${v}</div></div>`).join('') :
       `<div class="muted">No scrap recorded yet.</div>`}</div>
     <div class="panel"><div class="panel-body scroll-table" style="padding:0;"><table><thead><tr>
-      <th>Scrap No.</th><th>Date</th><th>Material</th><th>Batch</th><th class="num">Qty</th><th>Reason</th><th>Dept.</th></tr></thead>
+      <th>Scrap No.</th><th>Date</th><th>Material</th><th>Batch</th><th class="num">Qty</th><th>Reason</th><th>Dept.</th><th></th></tr></thead>
       <tbody>${DB.scraps.length? DB.scraps.slice().reverse().map(s=>`<tr><td class="mono">${s.scrapNo}</td><td>${fmtDate(s.date)}</td>
         <td>${escapeHtml(materialById(s.materialId)?.name||'')}</td><td>${s.identNo!=='—'?`<span class="ident-badge">${s.identNo}</span>`:'—'}</td>
-        <td class="num">${s.qty}</td><td>${escapeHtml(s.reason)}</td><td>${escapeHtml(s.department)}</td></tr>`).join('') :
-        `<tr class="empty-row"><td colspan="7">No scrap entries yet.</td></tr>`}</tbody></table></div></div>`;
+        <td class="num">${s.qty}</td><td>${escapeHtml(s.reason)}</td><td>${escapeHtml(s.department)}</td>
+        <td style="white-space:nowrap;"><button class="link-btn" onclick="openEditScrapModal('${s.id}')">✎ Edit</button> · <button class="link-btn" style="color:var(--danger);" onclick="deleteScrap('${s.id}')">🗑 Delete</button></td></tr>`).join('') :
+        `<tr class="empty-row"><td colspan="8">No scrap entries yet.</td></tr>`}</tbody></table></div></div>`;
+}
+function openEditScrapModal(id){
+  const sc = DB.scraps.find(x=>x.id===id); if(!sc) return;
+  modal('Edit '+sc.scrapNo, `
+    <div class="muted" style="margin-bottom:10px;">${escapeHtml(materialById(sc.materialId)?.name||'')} ${sc.identNo&&sc.identNo!=='—'?'· '+sc.identNo:''}</div>
+    <div class="field-row"><div class="field"><label>Quantity</label><input id="es_qty" type="number" min="0" step="any" value="${sc.qty}"></div>
+      <div class="field"><label>Date</label><input id="es_date" type="date" value="${sc.date||''}"></div></div>
+    <div class="field"><label>Reason</label><input id="es_reason" value="${escapeHtml(sc.reason||'')}"></div>
+    <div class="field-row"><div class="field"><label>Source Department</label><input id="es_dept" value="${escapeHtml(sc.department||'')}"></div>
+      <div class="field"><label>Approved By</label><input id="es_appr" value="${escapeHtml(sc.approvedBy||'')}"></div></div>
+    <div class="field"><label>Disposal Method</label><input id="es_disp" value="${escapeHtml(sc.disposalMethod||'')}"></div>
+  `, `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirmEditScrap('${id}')">Save</button>`);
+}
+function confirmEditScrap(id){
+  const sc = DB.scraps.find(x=>x.id===id); if(!sc) return;
+  const nq = +val('es_qty');
+  if(!nq || nq<=0){ showToast('Enter a valid quantity — or delete the entry'); return; }
+  if(nq !== sc.qty){
+    const b = sc.batchId ? batchById(sc.batchId) : null;
+    if(b){
+      const newRemaining = b.qtyRemaining + sc.qty - nq;
+      if(newRemaining < 0){ showToast('Not enough stock left in that batch for the larger quantity'); return; }
+      b.qtyRemaining = newRemaining;
+    }
+    const t = DB.transactions.find(x=>x.type==='Scrap' && x.ref===sc.scrapNo); if(t) t.qtyOut = nq;
+    sc.qty = nq;
+  }
+  sc.date = val('es_date')||sc.date; sc.reason = val('es_reason'); sc.department = val('es_dept'); sc.approvedBy = val('es_appr'); sc.disposalMethod = val('es_disp');
+  saveDB(); closeModal(); showToast(sc.scrapNo+' updated'); navigate('scrap-register');
+}
+function deleteScrap(id){
+  const sc = DB.scraps.find(x=>x.id===id); if(!sc) return;
+  if(!confirm(`Delete ${sc.scrapNo}?${sc.batchId?' The scrapped quantity goes back into its batch.':''}`)) return;
+  const b = sc.batchId ? batchById(sc.batchId) : null; if(b) b.qtyRemaining += sc.qty;
+  DB.transactions = DB.transactions.filter(t=>!(t.type==='Scrap' && t.ref===sc.scrapNo));
+  DB.scraps = DB.scraps.filter(x=>x.id!==id);
+  saveDB(); showToast(sc.scrapNo+' deleted'); navigate('scrap-register');
 }
 function scrapCSV(){
   return [['Scrap No','Date','Material','Identification No','Qty','Reason','Department','Approved By','Disposal Method'],
@@ -2207,10 +2386,42 @@ function renderReturnableRegister(main){
           <td class="num">${r.qtySent}</td><td class="num">${r.qtyReceived}</td><td class="num">${r.qtyShortage||0}</td>
           <td>${r.expectedReturnDate?fmtDate(r.expectedReturnDate):'—'}${overdue?` <span class="pill rejected">Overdue</span>`:''}</td>
           <td><span class="pill ${statusClass}">${r.status}</span></td>
-          <td>${r.status!=='Closed' ? `<button class="link-btn" onclick="openReceiveJobWork('${r.id}')">Receive Back →</button>` : '—'}</td>
+          <td style="white-space:nowrap;">${r.status!=='Closed' ? `<button class="link-btn" onclick="openReceiveJobWork('${r.id}')">Receive Back →</button> · ` : ''}<button class="link-btn" onclick="openEditReturnableModal('${r.id}')">✎ Edit</button> · <button class="link-btn" style="color:var(--danger);" onclick="deleteReturnable('${r.id}')">🗑 Delete</button></td>
         </tr>`;
       }).join('') : `<tr class="empty-row"><td colspan="11">No returnable challans yet. <span class="link-btn" onclick="navigate('returnable-new')">Send one</span></td></tr>`}</tbody></table>
     </div></div>`;
+}
+function openEditReturnableModal(id){
+  const r = DB.returnables.find(x=>x.id===id); if(!r) return;
+  modal('Edit '+r.rcNo, `
+    <div class="muted" style="margin-bottom:10px;">${escapeHtml(materialById(r.materialId)?.name||'')} × ${r.qtySent}. To change the quantity, delete this challan (if nothing was received back yet) and send again.</div>
+    <div class="field-row"><div class="field"><label>Job Worker</label><select id="erc_sup">${optionsFor(DB.suppliers,'id',x=>x.name,r.supplierId)}</select></div>
+      <div class="field"><label>Process</label><input id="erc_proc" value="${escapeHtml(r.process||'')}"></div></div>
+    <div class="field-row"><div class="field"><label>Challan No.</label><input id="erc_ch" value="${escapeHtml(r.challanNo||'')}"></div>
+      <div class="field"><label>Date Sent</label><input id="erc_sent" type="date" value="${r.dateSent||''}"></div></div>
+    <div class="field"><label>Expected Return Date</label><input id="erc_exp" type="date" value="${r.expectedReturnDate||''}"></div>
+    <div class="field"><label>Remarks</label><textarea id="erc_rem" rows="2">${escapeHtml(r.remarks||'')}</textarea></div>
+  `, `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirmEditReturnable('${id}')">Save</button>`);
+}
+function confirmEditReturnable(id){
+  const r = DB.returnables.find(x=>x.id===id); if(!r) return;
+  const oldRef = r.challanNo || r.rcNo, newCh = val('erc_ch'), newRef = newCh || r.rcNo;
+  if(oldRef !== newRef){
+    DB.transactions.forEach(t=>{ if(t.type==='Job Work Out' && t.ref===oldRef && r.usedBatches.some(u=>u.batchId===t.batchId)) t.ref = newRef; });
+  }
+  r.supplierId = val('erc_sup'); r.process = val('erc_proc'); r.challanNo = newCh; r.dateSent = val('erc_sent')||r.dateSent;
+  r.expectedReturnDate = val('erc_exp'); r.remarks = val('erc_rem');
+  saveDB(); closeModal(); showToast(r.rcNo+' updated'); navigate('returnable-register');
+}
+function deleteReturnable(id){
+  const r = DB.returnables.find(x=>x.id===id); if(!r) return;
+  if(r.qtyReceived>0 || (r.receipts||[]).length || r.qtyShortage>0){ showToast(`Cannot delete ${r.rcNo} — material has already been received back against it.`); return; }
+  if(!confirm(`Delete ${r.rcNo}? The ${r.qtySent} sent goes back into stock.`)) return;
+  const ref = r.challanNo || r.rcNo;
+  r.usedBatches.forEach(u=>{ const b = batchById(u.batchId); if(b) b.qtyRemaining += u.qty; });
+  DB.transactions = DB.transactions.filter(t=>!(t.type==='Job Work Out' && t.ref===ref && r.usedBatches.some(u=>u.batchId===t.batchId)));
+  DB.returnables = DB.returnables.filter(x=>x.id!==id);
+  saveDB(); showToast(r.rcNo+' deleted — stock restored'); navigate('returnable-register');
 }
 function returnableCSV(){
   return [['RC No','Challan No','Material','Job Worker','Process','Qty Sent','Qty Received','Qty Shortage','Date Sent','Expected Return','Status'],
@@ -3101,7 +3312,7 @@ function renderInspectionReportRegister(main){
           <td>${escapeHtml(r.machineName||'—')} ${r.operationNo?'/ '+escapeHtml(r.operationNo):''}</td>
           <td>${escapeHtml(r.operatorName||'—')}</td>
           <td><span class="pill ${r.result==='Accepted'?'issued':'rejected'}">${r.result}</span></td>
-          <td><button class="link-btn" onclick="openInspectionReportView('${r.id}')">View →</button> · <button class="link-btn" onclick="downloadInspectionReportExcel('${r.id}')">⬇ Excel</button></td></tr>`;
+          <td style="white-space:nowrap;"><button class="link-btn" onclick="openInspectionReportView('${r.id}')">View →</button> · <button class="link-btn" onclick="downloadInspectionReportExcel('${r.id}')">⬇ Excel</button> · <button class="link-btn" onclick="window.__editInspectionReportId='${r.id}';navigate('inspection-report-new')">✎ Edit</button> · <button class="link-btn" style="color:var(--danger);" onclick="deleteInspectionReport('${r.id}')">🗑 Delete</button></td></tr>`;
       }).join('') : `<tr class="empty-row"><td colspan="7">No reports yet. <span class="link-btn" onclick="navigate('inspection-report-new')">Create one</span></td></tr>`}</tbody></table>
     </div></div>`;
 }
@@ -3316,6 +3527,16 @@ function submitLayoutReport(editId){
     navigate('layout-report-register');
   }
 }
+function deleteInspectionReport(id){
+  const r = DB.inspectionReports.find(x=>x.id===id); if(!r) return;
+  if(!confirm(`Delete report ${r.reportNo}?${r.linkedBatchId?' The batch will go back to needing this report.':''} This cannot be undone.`)) return;
+  DB.inspectionReports = DB.inspectionReports.filter(x=>x.id!==id); saveDB(); showToast(r.reportNo+' deleted'); navigate('inspection-report-register');
+}
+function deleteLayoutReport(id){
+  const r = DB.layoutReports.find(x=>x.id===id); if(!r) return;
+  if(!confirm(`Delete report ${r.reportNo}?${r.linkedBatchId?' The batch will go back to needing this report.':''} This cannot be undone.`)) return;
+  DB.layoutReports = DB.layoutReports.filter(x=>x.id!==id); saveDB(); showToast(r.reportNo+' deleted'); navigate('layout-report-register');
+}
 function renderLayoutReportRegister(main){
   main.innerHTML = pageHead('Layout Inspection Reports', 'Full-dimensional first-article / periodic re-validation reports.') +
     `<div class="panel"><div class="panel-body scroll-table" style="padding:0;"><table><thead><tr>
@@ -3325,7 +3546,7 @@ function renderLayoutReportRegister(main){
         const rowCount = r.items.filter(it=>it.type==='row').length;
         return `<tr><td class="mono">${r.reportNo}</td><td>${fmtDate(r.date)}</td><td>${escapeHtml(m?m.name:'')}</td>
           <td>${escapeHtml(r.customerName||'—')}</td><td class="num">${rowCount}</td>
-          <td><button class="link-btn" onclick="openLayoutReportView('${r.id}')">View →</button> · <button class="link-btn" onclick="downloadLayoutReportExcel('${r.id}')">⬇ Excel</button></td></tr>`;
+          <td style="white-space:nowrap;"><button class="link-btn" onclick="openLayoutReportView('${r.id}')">View →</button> · <button class="link-btn" onclick="downloadLayoutReportExcel('${r.id}')">⬇ Excel</button> · <button class="link-btn" onclick="window.__editLayoutReportId='${r.id}';navigate('layout-report-new')">✎ Edit</button> · <button class="link-btn" style="color:var(--danger);" onclick="deleteLayoutReport('${r.id}')">🗑 Delete</button></td></tr>`;
       }).join('') : `<tr class="empty-row"><td colspan="6">No reports yet. <span class="link-btn" onclick="navigate('layout-report-new')">Create one</span></td></tr>`}</tbody></table>
     </div></div>`;
 }
@@ -3392,18 +3613,39 @@ async function submitDrawing(){
   notifyPush('New Drawing Added', `${rec.drawingNo}${rec.materialId?' — '+(materialById(rec.materialId)?.name||''):''}`);
   navigate('drawing-register');
 }
+function openEditDrawingModal(id){
+  const d = DB.drawings.find(x=>x.id===id); if(!d) return;
+  modal('Edit Drawing '+d.drawingNo, `
+    <div class="field"><label>Drawing Number *</label><input id="ed_no" value="${escapeHtml(d.drawingNo||'')}"></div>
+    <div class="field"><label>Material</label><select id="ed_mat"><option value="">— Not linked —</option>${optionsFor(DB.materials,'id',m=>materialLabel(m),d.materialId)}</select></div>
+    <div class="field"><label>Remarks</label><textarea id="ed_rem" rows="2">${escapeHtml(d.remarks||'')}</textarea></div>
+    <div class="muted" style="font-size:11.5px;">To replace the file itself, delete this drawing and add it again.</div>
+  `, `<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="confirmEditDrawing('${id}')">Save</button>`);
+}
+function confirmEditDrawing(id){
+  const d = DB.drawings.find(x=>x.id===id); if(!d) return;
+  const no = val('ed_no').trim(); if(!no){ showToast('Drawing number required'); return; }
+  d.drawingNo = no; d.materialId = val('ed_mat'); d.remarks = val('ed_rem');
+  saveDB(); closeModal(); showToast('Drawing updated'); navigate('drawing-register');
+}
+function deleteDrawing(id){
+  const d = DB.drawings.find(x=>x.id===id); if(!d) return;
+  if(!confirm(`Delete drawing ${d.drawingNo}?`)) return;
+  DB.drawings = DB.drawings.filter(x=>x.id!==id); saveDB(); showToast('Drawing deleted'); navigate('drawing-register');
+}
 function renderDrawingRegister(main){
   main.innerHTML = pageHead('Drawings Register', 'Reference drawings, linked to materials where applicable.') +
     `<div class="panel"><div class="panel-body scroll-table" style="padding:0;"><table><thead><tr>
-      <th>Drawing No.</th><th>Material</th><th>File</th><th>Date</th><th>Remarks</th></tr></thead>
+      <th>Drawing No.</th><th>Material</th><th>File</th><th>Date</th><th>Remarks</th><th></th></tr></thead>
       <tbody>${DB.drawings.length? DB.drawings.slice().reverse().map(d=>{
         const m = d.materialId ? materialById(d.materialId) : null;
         return `<tr>
           <td class="mono">${escapeHtml(d.drawingNo)}</td><td>${m?escapeHtml(m.name):'—'}</td>
           <td>${d.fileId?`<a href="/api/file/${d.fileId}" target="_blank" class="link-btn">📄 ${escapeHtml(d.fileName||'View file')}</a>`:'—'}</td>
           <td>${fmtDate(d.date)}</td><td>${escapeHtml(d.remarks||'—')}</td>
+          <td style="white-space:nowrap;"><button class="link-btn" onclick="openEditDrawingModal('${d.id}')">✎ Edit</button> · <button class="link-btn" style="color:var(--danger);" onclick="deleteDrawing('${d.id}')">🗑 Delete</button></td>
         </tr>`;
-      }).join('') : `<tr class="empty-row"><td colspan="5">No drawings yet. <span class="link-btn" onclick="navigate('drawing-new')">Add one</span></td></tr>`}</tbody></table>
+      }).join('') : `<tr class="empty-row"><td colspan="6">No drawings yet. <span class="link-btn" onclick="navigate('drawing-new')">Add one</span></td></tr>`}</tbody></table>
     </div></div>`;
 }
 function drawingForMaterial(materialId){
@@ -3599,11 +3841,12 @@ function renderProductionRegister(main){
       }).join('') : `<tr class="empty-row"><td colspan="10">No production plans yet. <span class="link-btn" onclick="navigate('production-new')">Create one</span></td></tr>`}</tbody></table>
     </div></div>`;
 }
+function planHasConsumed(p){ return DB.transactions.some(t=>t.type==='Production Consumption' && t.ref===p.planNo); }
 function productionActionsHtml(p){
-  if(p.status==='Completed') return '—';
   const opts = [];
-  if(p.status==='Not Started' || p.status==='On Hold') opts.push(`<button class="link-btn" onclick="openEditProductionModal('${p.id}')">✎ Edit</button>`);
-  if(p.status==='Not Started' || p.status==='On Hold') opts.push(`<button class="link-btn" style="color:var(--danger);" onclick="deleteProductionPlan('${p.id}')">🗑 Delete</button>`);
+  opts.push(`<button class="link-btn" onclick="openEditProductionModal('${p.id}')">✎ Edit</button>`);
+  opts.push(`<button class="link-btn" style="color:var(--danger);" onclick="deleteProductionPlan('${p.id}')">🗑 Delete</button>`);
+  if(p.status==='Completed') return opts.join(' · ');
   if(p.status==='Not Started') opts.push(`<button class="link-btn" onclick="doStartProductionPlan('${p.id}')">Start →</button>`);
   if(p.status==='In Progress') opts.push(`<button class="link-btn" onclick="openCompleteProduction('${p.id}')">Complete →</button>`);
   if(p.status!=='On Hold') opts.push(`<button class="link-btn" style="color:var(--danger);" onclick="updateProductionStatus('${p.id}','On Hold')">Hold</button>`);
@@ -3612,10 +3855,12 @@ function productionActionsHtml(p){
 }
 function openEditProductionModal(id){
   const p = DB.productionPlans.find(x=>x.id===id); if(!p) return;
+  const lockQty = p.status==='Completed' || planHasConsumed(p);
   modal('Edit Production Plan '+p.planNo, `
     <div class="muted" style="margin-bottom:10px;">${escapeHtml(materialById(p.materialId)?.name||'')}</div>
+    ${lockQty?`<div class="section-note">Production has already started, so quantity is locked (components were already issued). To change the quantity, delete this plan — stock is restored — and create it again.</div>`:''}
     <div class="field-row">
-      <div class="field"><label>Planned Quantity *</label><input id="epp_qty" type="number" min="1" value="${p.plannedQty}"></div>
+      <div class="field"><label>Planned Quantity *</label><input id="epp_qty" type="number" min="1" value="${p.plannedQty}" ${lockQty?'disabled':''}></div>
       <div class="field"><label>Machine / Line</label><input id="epp_machine" value="${escapeHtml(p.machineLine||'')}"></div>
     </div>
     <div class="field-row">
@@ -3627,20 +3872,38 @@ function openEditProductionModal(id){
 }
 function confirmEditProduction(id){
   const p = DB.productionPlans.find(x=>x.id===id); if(!p) return;
-  const qty = +val('epp_qty');
+  const lockQty = p.status==='Completed' || planHasConsumed(p);
+  const qty = lockQty ? p.plannedQty : +val('epp_qty');
   if(!qty || qty<=0){ showToast('Enter a valid quantity'); return; }
-  if(p.linkedSalesOrderId){
+  if(!lockQty && p.linkedSalesOrderId){
     const so = DB.salesOrders.find(s=>s.id===p.linkedSalesOrderId);
     const l = so ? soFulfilment(so).find(x=>x.materialId===p.materialId) : null;
     if(l && qty > l.remaining){ showToast(`Only ${l.remaining} still pending on ${so.soNo} for this item`); return; }
   }
-  p.plannedQty = qty; p.machineLine = val('epp_machine'); p.startDate = val('epp_start'); p.endDate = val('epp_end'); p.remarks = val('epp_rem');
+  if(!lockQty) p.plannedQty = qty;
+  p.machineLine = val('epp_machine'); p.startDate = val('epp_start'); p.endDate = val('epp_end'); p.remarks = val('epp_rem');
   saveDB(); closeModal(); showToast(p.planNo+' updated'); navigate('production-register');
 }
 function deleteProductionPlan(id){
   const p = DB.productionPlans.find(x=>x.id===id); if(!p) return;
-  if(p.status==='In Progress' || p.status==='Completed'){ showToast('Cannot delete — production already started (components were issued).'); return; }
-  if(!confirm(`Delete production plan ${p.planNo}? This cannot be undone.`)) return;
+  const consumed = DB.transactions.filter(t=>t.type==='Production Consumption' && t.ref===p.planNo);
+  const outBatch = DB.batches.find(b=>b.sourceType==='P' && b.challanNo===p.planNo);
+  if(outBatch && outBatch.qtyRemaining !== outBatch.qtyReceived){
+    showToast(`Cannot delete ${p.planNo} — some of the ${outBatch.qtyReceived} produced has already been dispatched/issued/scrapped. Delete that Outward/Issue/Scrap first.`); return;
+  }
+  const extra = (consumed.length?' The components consumed are returned to stock.':'') + (outBatch?` The ${outBatch.qtyReceived} produced (${outBatch.identNo}) is removed from stock.`:'');
+  if(!confirm(`Delete production plan ${p.planNo}?${extra} This cannot be undone.`)) return;
+  consumed.forEach(t=>{ const b = batchById(t.batchId); if(b) b.qtyRemaining += t.qtyOut; });
+  DB.transactions = DB.transactions.filter(t=>!(t.type==='Production Consumption' && t.ref===p.planNo));
+  if(outBatch){
+    DB.inspectionReports = (DB.inspectionReports||[]).filter(r=>r.linkedBatchId!==outBatch.id);
+    DB.layoutReports = (DB.layoutReports||[]).filter(r=>r.linkedBatchId!==outBatch.id);
+    DB.transactions = DB.transactions.filter(t=>t.batchId!==outBatch.id);
+    DB.batches = DB.batches.filter(b=>b.id!==outBatch.id);
+  }
+  const shortScraps = DB.scraps.filter(sc=>!sc.batchId && sc.department==='Production' && (sc.reason||'').endsWith('— '+p.planNo));
+  shortScraps.forEach(sc=>{ DB.transactions = DB.transactions.filter(t=>!(t.type==='Scrap' && t.ref===sc.scrapNo)); });
+  DB.scraps = DB.scraps.filter(sc=>!shortScraps.includes(sc));
   DB.productionPlans = DB.productionPlans.filter(x=>x.id!==id);
   saveDB(); showToast(p.planNo+' deleted'); navigate('production-register');
 }
@@ -3825,7 +4088,7 @@ function renderBomRegister(main){
         const m = materialById(b.parentMaterialId);
         return `<tr><td class="mono">${b.bomNo}</td><td>${escapeHtml(m?m.name:'')}</td>
           <td class="num">${b.components.length}</td>
-          <td><button class="link-btn" onclick="openBomView('${b.id}')">View →</button></td></tr>`;
+          <td style="white-space:nowrap;"><button class="link-btn" onclick="openBomView('${b.id}')">View →</button> · <button class="link-btn" onclick="openBomEdit('${b.id}')">✎ Edit</button> · <button class="link-btn" style="color:var(--danger);" onclick="deleteBom('${b.id}')">🗑 Delete</button></td></tr>`;
       }).join('') : `<tr class="empty-row"><td colspan="4">No BOMs yet. <span class="link-btn" onclick="navigate('bom-new')">Create one</span></td></tr>`}</tbody></table>
     </div></div>`;
 }
